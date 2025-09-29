@@ -1,0 +1,153 @@
+---
+title: "LATIHAN_LOGREG"
+author: "russell"
+date: "2025-01-22"
+output: html_document
+---
+```{r}
+library(coda)
+library(rjags)
+df <- read.csv("advertising.csv")
+df
+```
+```{r}
+str(df)
+```
+```{r}
+colSums(is.na(df))
+```
+```{r}
+#check duplicates
+which(duplicated(df))
+```
+
+```{r}
+#ambil yang integer aja
+df <- subset(df,select = -c(Ad.Topic.Line, City, Timestamp, Country))
+df
+```
+```{r}
+Y <- as.numeric(df$Clicked.on.Ad)
+X <- scale(subset(df, select = -Clicked.on.Ad))
+N <- nrow(X)  # Number of observations
+col <- ncol(X)
+```
+
+```{r}
+#model
+logreg_str <- "
+  model{
+    for (i in 1:N){
+        Y[i] ~ dbern(pi[i])
+        logit(pi[i]) <- beta_0 + inprod(beta[], x[i, ])
+        like[i] <- Y[i] * log(pi[i]) + (1 - Y[i]) * log(1 - pi[i]) # waic calc
+    }
+    
+    #Priors
+    beta_0 ~ dnorm(0, 1e6)
+    for (j in 1:col){
+      beta[j] ~ dnorm(0, 1e6)
+    }
+  }
+"
+data <- list(
+  x = as.matrix(X),
+  Y = Y,
+  N = N,
+  col = col
+)
+
+logreg_model <- jags.model(
+  textConnection(logreg_str),
+  data = data,
+  n.chains = 2
+)
+
+
+update(logreg_model,1000, progress.bar="none")
+
+samps <- coda.samples(logreg_model,variable.names=c('beta_0',"beta",'like'),n.iter = 1000,progress.bar="none")
+
+p <- ncol(X)
+summary(samps[,1:p])
+par(mar=c(2,2,2,2))
+plot(samps[,1:p])
+```
+
+```{r}
+# Geweke Diagnostic
+geweke_results <- geweke.diag(samps[[1]][,1:p])
+print(geweke_results)
+
+# Gelman-Rubin Diagnostic
+gelman_results <- gelman.diag(samps[,1:p])
+print('GELMAN RUBIN')
+print(gelman_results)
+
+```
+
+```{r}
+effectiveSize(samps[,1:p])
+```
+
+```{r}
+# Compute DIC
+dic.samples(logreg_model, n.iter = 1000)
+```
+```{r}
+#WAIC
+# Convert samples to matrix
+samps_matrix <- as.matrix(samps)
+
+# Extract 'like' and calculate the WAIC components
+like_samples <- samps_matrix[, grep("like", colnames(samps_matrix))]
+
+# Mean of log-likelihood for each data point
+fbar <- apply(like_samples, 2, mean)  # Average log-likelihood
+
+# Variance of log-likelihood for each data point
+Pw <- sum(apply(like_samples, 2, var))  # Variance across posterior samples
+
+# Calculate WAIC
+WAIC <- -2 * sum(fbar) + 2 * Pw  # WAIC formula
+
+# Print WAIC
+cat("WAIC:", WAIC, "\n")
+```
+## Posterior Predictive Checks
+
+### Create Simulated Data
+```{r}
+matrix_samples <- as.matrix(samps)
+beta_0_samps <- as.matrix(matrix_samples[, "beta_0"])
+beta_samps <- as.matrix(matrix_samples[, grep("beta\\[", colnames(matrix_samples))])
+
+```
+
+```{r}
+pred_mu <- matrix(NA, nrow = nrow(beta_samps), ncol = nrow(X))
+for (i in 1:nrow(beta_samps)){
+  pred_mu[i, ] <- plogis(beta_0_samps[i] + X %*% beta_samps[i, ])
+}
+```
+
+```{r}
+pred_y <- matrix(NA, nrow = nrow(beta_samps), ncol = nrow(X))
+
+for(i in 1:nrow(beta_samps)){
+ for (j in 1:nrow(X)){
+   pred_y[i, j] <- rbinom(1, size = 1, pred_mu[i,j])
+ }
+}
+```
+
+```{r}
+# PPP-value
+
+obs_mean <- mean(Y)
+pred_mean <- apply(pred_y, 2, mean)
+mean(pred_mean >= obs_mean)
+
+```
+
+
